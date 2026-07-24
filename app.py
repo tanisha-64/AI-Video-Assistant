@@ -1,13 +1,24 @@
+import os
+import tempfile
 import streamlit as st
 import time
 from dotenv import load_dotenv
-from utils.audio_processor import process_input
-from core.transcriber import transcribe_all
-from core.summarizer import summarize, generate_title
-from core.extractor import extract_action_items, extract_key_decisions, extract_questions
-from core.rag_engine import build_rag_chain, ask_question
 
 load_dotenv()
+
+IMPORT_ERROR = None
+process_input = transcribe_all = summarize = generate_title = None
+extract_action_items = extract_key_decisions = extract_questions = None
+build_rag_chain = ask_question = None
+
+try:
+    from utils.audio_processor import process_input
+    from core.transcriber import transcribe_all
+    from core.summarizer import summarize, generate_title
+    from core.extractor import extract_action_items, extract_key_decisions, extract_questions
+    from core.rag_engine import build_rag_chain, ask_question
+except Exception as e:
+    IMPORT_ERROR = e
 
 # ─── Page Config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -303,6 +314,13 @@ label { color: var(--text-muted) !important; font-size: 0.8rem !important; }
 </style>
 """, unsafe_allow_html=True)
 
+if IMPORT_ERROR:
+    st.error(
+        "Missing dependency or module import error. Please install the required packages from `requirements.txt` and restart."
+    )
+    st.caption(f"Details: {IMPORT_ERROR}")
+    st.stop()
+
 # ─── Session State Init ──────────────────────────────────────────────────────────
 for key, default in {
     "result": None,
@@ -336,7 +354,21 @@ with st.sidebar:
     st.markdown("---")
 
     st.markdown('<span class="badge badge-purple">Input</span>', unsafe_allow_html=True)
-    source = st.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch?v=... or /path/to/file.mp4")
+    source = st.text_input(
+        "YouTube URL or local file path",
+        placeholder="https://youtube.com/watch?v=... or /path/to/file.mp4",
+        help="Use a YouTube link or local file path for video/audio input.",
+    )
+    uploaded_file = st.file_uploader(
+        "Or upload a local audio/video file",
+        type=["mp4", "mkv", "webm", "wav", "mp3", "m4a"],
+        help="Upload a file directly if the YouTube URL fails or you have local audio/video.",
+    )
+    cookie_file = st.text_input(
+        "YouTube cookies file (optional)",
+        placeholder="/path/to/cookies.txt — needed if YouTube asks you to sign in",
+        help="Use this when YouTube returns a bot-check / sign-in requirement. Export cookies from your browser and paste the file path here.",
+    )
 
     language = st.selectbox("Language", ["english", "hinglish"], index=0)
 
@@ -362,8 +394,8 @@ st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
 if run_btn:
-    if not source.strip():
-        st.error("Please enter a YouTube URL or file path.")
+    if not source.strip() and uploaded_file is None:
+        st.error("Please enter a YouTube URL, local file path, or upload a file.")
     else:
         st.session_state.pipeline_done = False
         st.session_state.result = None
@@ -380,8 +412,17 @@ if run_btn:
                 st.info("⚙️ Pipeline running — see sidebar for live status…")
 
             update_step("audio", "active")
-            chunks = process_input(source)
-            update_step("audio", "done")
+            temp_path = None
+            if uploaded_file is not None:
+                suffix = os.path.splitext(uploaded_file.name)[1]
+                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                    tmp.write(uploaded_file.read())
+                    temp_path = tmp.name
+                chunks = process_input(temp_path)
+            else:
+                chunks = process_input(source, cookie_file)
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
 
             update_step("transcript", "active")
             transcript = transcribe_all(chunks, language)
