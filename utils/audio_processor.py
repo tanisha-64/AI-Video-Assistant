@@ -1,11 +1,19 @@
 import yt_dlp
 from pydub import AudioSegment
 import os
+import shutil
 
 DOWNLOAD_DIR = 'downloades'
-os.makedirs(DOWNLOAD_DIR,exist_ok = True)
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
-def download_youtube_audio(url :str) ->str:
+
+def _get_js_runtime():
+    for runtime in ["node", "deno"]:
+        if shutil.which(runtime):
+            return runtime
+    return None
+
+def download_youtube_audio(url :str, cookies_path: str | None = None) -> str:
     output_path = os.path.join(DOWNLOAD_DIR, "%(title)s.%(ext)s")
     ydl_opts = {
         "format": "bestaudio/best",
@@ -19,10 +27,32 @@ def download_youtube_audio(url :str) ->str:
         ],
         "quiet": True,
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        filename = ydl.prepare_filename(info).replace(".webm", ".wav").replace(".m4a", ".wav")
-    return filename
+
+    if cookies_path and cookies_path.strip():
+        cookies_path = os.path.expanduser(cookies_path.strip())
+        if not os.path.exists(cookies_path):
+            raise FileNotFoundError(
+                f"Cookies file not found: {cookies_path}. Please provide a valid cookies.txt path."
+            )
+        ydl_opts["cookiefile"] = cookies_path
+
+    runtime = _get_js_runtime()
+    if runtime:
+        ydl_opts["js_runtimes"] = [runtime]
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            filename = ydl.prepare_filename(info).replace(".webm", ".wav").replace(".m4a", ".wav")
+        return filename
+    except Exception as e:
+        message = str(e)
+        if "Sign in to confirm" in message or "cookies" in message.lower():
+            raise RuntimeError(
+                "YouTube download failed because the video requires login/cookies. "
+                "Please export your browser cookies to a cookies.txt file and paste the path in the sidebar."
+            ) from e
+        raise
 
 
 
@@ -51,10 +81,10 @@ def chunk_audio(wav_path : str , chunk_minutes : int = 10) -> list:
     
     return chunks
 
-def process_input(source: str) -> list:
+def process_input(source: str, cookies_path: str | None = None) -> list:
     if source.startswith("http://") or source.startswith("https://"):
         print("Detected YouTube URL. Downloading audio...")
-        wav_path = download_youtube_audio(source)
+        wav_path = download_youtube_audio(source, cookies_path)
     else:
         print("Detected local file. Converting to WAV...")
         wav_path = convert_to_wav(source)
